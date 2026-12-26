@@ -34,6 +34,7 @@ public final class CouiActionKeyDrawable extends Drawable {
     private float lineAlpha;
     private boolean dark;
     private int configVersion;
+    private int appliedKeyGapDp = Integer.MIN_VALUE;
 
     private boolean isPressed;
     private float spotlightProgress;
@@ -65,6 +66,26 @@ public final class CouiActionKeyDrawable extends Drawable {
 
     public Drawable getOriginal() {
         return original;
+    }
+
+    public void setVisualInset(Rect visualInset) {
+        if (visualInset == null) {
+            if (inset.isEmpty()) return;
+            inset.setEmpty();
+        } else {
+            if (inset.equals(visualInset)) return;
+            inset.set(visualInset);
+        }
+        clipW = -1;
+        invalidateSelf();
+    }
+
+    public int getAppliedKeyGapDp() {
+        return appliedKeyGapDp;
+    }
+
+    public void setAppliedKeyGapDp(int keyGapDp) {
+        this.appliedKeyGapDp = keyGapDp;
     }
 
     public void updateStyle(

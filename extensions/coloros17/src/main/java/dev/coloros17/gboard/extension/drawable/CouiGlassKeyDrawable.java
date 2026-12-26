@@ -53,6 +53,7 @@ public final class CouiGlassKeyDrawable extends Drawable {
     private boolean dark;
     private int shadowColor;
     private int configVersion;
+    private int appliedKeyGapDp = Integer.MIN_VALUE;
     private boolean showSpacebarWaveform;
 
     private boolean isActivated;
@@ -99,6 +100,26 @@ public final class CouiGlassKeyDrawable extends Drawable {
 
     public int getRole() {
         return role;
+    }
+
+    public void setVisualInset(Rect visualInset) {
+        if (visualInset == null) {
+            if (inset.isEmpty()) return;
+            inset.setEmpty();
+        } else {
+            if (inset.equals(visualInset)) return;
+            inset.set(visualInset);
+        }
+        clipW = -1;
+        invalidateSelf();
+    }
+
+    public int getAppliedKeyGapDp() {
+        return appliedKeyGapDp;
+    }
+
+    public void setAppliedKeyGapDp(int keyGapDp) {
+        this.appliedKeyGapDp = keyGapDp;
     }
 
     public void updateStyle(
@@ -425,6 +446,9 @@ public final class CouiGlassKeyDrawable extends Drawable {
                         ? Math.min(ow, oh) * 0.5f
                         : Math.min(cornerRadiusPx, Math.min(ow, oh) * 0.5f);
                 outline.setRoundRect(left, top, right, bottom, r);
+            }
+            if (role == ROLE_LETTER || role == ROLE_MODIFIER || role == ROLE_SPACE) {
+                outline.setAlpha(0f);
             }
         } else {
             outline.setEmpty();

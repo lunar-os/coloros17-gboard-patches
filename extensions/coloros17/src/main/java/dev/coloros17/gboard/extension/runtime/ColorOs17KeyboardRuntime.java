@@ -1,5 +1,6 @@
 package dev.coloros17.gboard.extension.runtime;
 
+import android.animation.StateListAnimator;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
@@ -225,9 +226,7 @@ public final class ColorOs17KeyboardRuntime {
             if (tf != null && tv.getTypeface() != tf) {
                 tv.setTypeface(tf);
             }
-            if (cfg.themeMode != ColorOs17Prefs.THEME_AUTO) {
-                tv.setTextColor(palette.primaryText);
-            }
+            tv.setTextColor(palette.primaryText);
         } else if (view instanceof ImageView img) {
             if (cfg.writingToolsGradientEnabled && isWritingToolsIcon(img)) {
                 float density = img.getResources().getDisplayMetrics().density;
@@ -241,10 +240,8 @@ public final class ColorOs17KeyboardRuntime {
                 }
                 return;
             }
-            if (cfg.themeMode != ColorOs17Prefs.THEME_AUTO) {
-                img.setImageTintList(ColorStateList.valueOf(palette.primaryText));
-                img.setColorFilter(palette.primaryText, PorterDuff.Mode.SRC_IN);
-            }
+            img.setImageTintList(ColorStateList.valueOf(palette.primaryText));
+            img.setColorFilter(palette.primaryText, PorterDuff.Mode.SRC_IN);
         } else if (view instanceof ViewGroup vg) {
             for (int i = 0, c = vg.getChildCount(); i < c; i++) {
                 stylePanelTextAndIcons(vg.getChildAt(i), palette, cfg, tf);
@@ -369,7 +366,12 @@ public final class ColorOs17KeyboardRuntime {
             ViewTreeObserver.OnPreDrawListener preDraw = () -> {
                 try {
                     if (!state.hiding) {
-                        applyIfReady(inputView, state);
+                        boolean needsRelayout = applyIfReady(inputView, state);
+                        if (needsRelayout && state.preDrawSkipCount < 2) {
+                            state.preDrawSkipCount++;
+                            return false;
+                        }
+                        state.preDrawSkipCount = 0;
                     }
                 } catch (Throwable ignored) {
                 }
@@ -391,10 +393,10 @@ public final class ColorOs17KeyboardRuntime {
         }
     }
 
-    private static void applyIfReady(View inputView, SessionState state) {
-        if (!inputView.isAttachedToWindow()) return;
+    private static boolean applyIfReady(View inputView, SessionState state) {
+        if (!inputView.isAttachedToWindow()) return false;
         Context context = inputView.getContext();
-        if (!ColorOs17Prefs.isUserUnlocked(context)) return;
+        if (!ColorOs17Prefs.isUserUnlocked(context)) return false;
 
         ColorOs17Prefs.Config cfg = ColorOs17Prefs.snapshot(context);
         if (!cfg.enabled) {
@@ -402,28 +404,39 @@ public final class ColorOs17KeyboardRuntime {
                 restoreAllVisuals(state);
                 state.wasApplied = false;
             }
-            return;
+            return false;
         }
 
         ColorOs17Palette palette = ColorOs17Palette.resolve(context, cfg);
 
         // Fast steady-state check: skip work on idle typing frames.
         View cachedRoot = state.keyboardRoot != null ? state.keyboardRoot.get() : null;
-        boolean forceTextColors = cfg.themeMode != ColorOs17Prefs.THEME_AUTO;
         boolean canaryStale = false;
-        if (forceTextColors) {
-            TextView canary = state.tintCanary != null ? state.tintCanary.get() : null;
-            if (canary == null || !canary.isAttachedToWindow()
-                    || canary.getCurrentTextColor() != palette.primaryText) {
+        TextView canary = state.tintCanary != null ? state.tintCanary.get() : null;
+        if (canary == null || !canary.isAttachedToWindow()
+                || canary.getCurrentTextColor() != palette.primaryText) {
+            canaryStale = true;
+        }
+        if (!canaryStale) {
+            TextView switchCanary = state.switchKeyCanary != null ? state.switchKeyCanary.get() : null;
+            if (switchCanary != null && switchCanary.isAttachedToWindow()
+                    && switchCanary.getCurrentTextColor() != palette.primaryText) {
                 canaryStale = true;
             }
-            if (!canaryStale) {
-                ImageView iconCanary = state.iconTintCanary != null ? state.iconTintCanary.get() : null;
-                if (iconCanary != null && iconCanary.isAttachedToWindow()
-                        && !(iconCanary.getDrawable() instanceof CouiVectorIcons.CouiIconDrawable)
-                        && iconCanary.getColorFilter() == null) {
-                    canaryStale = true;
-                }
+        }
+        if (!canaryStale) {
+            TextView candCanary = state.candidateCanary != null ? state.candidateCanary.get() : null;
+            if (candCanary != null && candCanary.isAttachedToWindow()
+                    && candCanary.getCurrentTextColor() != palette.primaryText) {
+                canaryStale = true;
+            }
+        }
+        if (!canaryStale) {
+            ImageView iconCanary = state.iconTintCanary != null ? state.iconTintCanary.get() : null;
+            if (iconCanary != null && iconCanary.isAttachedToWindow()
+                    && !(iconCanary.getDrawable() instanceof CouiVectorIcons.CouiIconDrawable)
+                    && iconCanary.getColorFilter() == null) {
+                canaryStale = true;
             }
         }
         if (!canaryStale && cfg.oppoIconsEnabled) {
@@ -474,15 +487,16 @@ public final class ColorOs17KeyboardRuntime {
                 && state.appliedAccent == palette.enterAccent
                 && state.appliedEnterMode == cfg.enterAccentMode
                 && state.appliedSidePaddingDp == cfg.sidePaddingDp
+                && state.appliedKeyGapDp == cfg.keyGapDp
                 && state.appliedFontScalePct == cfg.keyFontScalePct
                 && state.appliedRootW == cachedRoot.getWidth()
                 && state.appliedRootH == cachedRoot.getHeight()) {
-            return;
+            return false;
         }
 
         View root = findKeyboardRoot(inputView);
         if (root == null || root.getWidth() <= 0 || root.getHeight() <= 0) {
-            return;
+            return false;
         }
         boolean isDocked = DOCKED_ROOT_TAG.equals(root.getTag());
         float density = context.getResources().getDisplayMetrics().density;
@@ -499,7 +513,7 @@ public final class ColorOs17KeyboardRuntime {
             discoverTargets(inputView, root, state);
             state.structureDirty = false;
         }
-        applyTargets(root, state, cfg, palette, density);
+        boolean layoutChanged = applyTargets(root, state, cfg, palette, density);
 
         state.keyboardRoot = new WeakReference<>(root);
         state.appliedConfigVersion = cfg.version;
@@ -507,10 +521,12 @@ public final class ColorOs17KeyboardRuntime {
         state.appliedAccent = palette.enterAccent;
         state.appliedEnterMode = cfg.enterAccentMode;
         state.appliedSidePaddingDp = cfg.sidePaddingDp;
+        state.appliedKeyGapDp = cfg.keyGapDp;
         state.appliedFontScalePct = cfg.keyFontScalePct;
         state.appliedRootW = root.getWidth();
         state.appliedRootH = root.getHeight();
         state.wasApplied = true;
+        return layoutChanged;
     }
 
     private static void discoverTargets(View inputView, View root, SessionState state) {
@@ -796,7 +812,7 @@ public final class ColorOs17KeyboardRuntime {
         return tag.equals(token) || tag.endsWith(token) || tag.contains(token + ".");
     }
 
-    private static void applyTargets(
+    private static boolean applyTargets(
             View root,
             SessionState state,
             ColorOs17Prefs.Config cfg,
@@ -810,10 +826,6 @@ public final class ColorOs17KeyboardRuntime {
         float circleGlow = keyContour ? palette.circleInnerGlowAlpha : 0f;
         float actionLine = keyContour ? palette.actionContourLineAlpha : 0f;
 
-        boolean forceTextColors = cfg.themeMode != ColorOs17Prefs.THEME_AUTO;
-        if (!forceTextColors) {
-            restoreTintedViews(state);
-        }
         if (!cfg.oppoIconsEnabled) {
             for (Map.Entry<TextView, Float> e : state.originalTextSizes.entrySet()) {
             try {
@@ -829,6 +841,8 @@ public final class ColorOs17KeyboardRuntime {
             restoreTypefaces(state);
         }
         state.tintCanary = null;
+        state.switchKeyCanary = null;
+        state.candidateCanary = null;
         state.iconTintCanary = null;
         state.micIconCanary = null;
         state.entryIconCanary = null;
@@ -840,12 +854,12 @@ public final class ColorOs17KeyboardRuntime {
         state.appliedLettersUppercase = lettersUppercase;
 
         // 1. Apply authentic ColorOS 17 breathing room at top & user-configurable side padding (width)
-        applyRootTopBreathingRoom(root, density, state);
+        boolean layoutChanged = applyRootTopBreathingRoom(root, density, state);
         View headerArea = state.mainHeaderArea != null ? state.mainHeaderArea.get() : null;
         if (headerArea != null && headerArea.isAttachedToWindow()) {
-            applyHeaderPadding(headerArea, cfg.sidePaddingDp, density, state);
+            layoutChanged |= applyHeaderPadding(headerArea, cfg.sidePaddingDp, density, state);
         }
-        applyBodySidePadding(state, cfg.sidePaddingDp, density);
+        layoutChanged |= applyBodySidePadding(state, cfg.sidePaddingDp, density);
 
         // 2. Right-align pinned draggable tools inside AccessPointsBar next to Mic (with toolbox left)
         ViewGroup bar = state.accessPointsBar != null ? state.accessPointsBar.get() : null;
@@ -893,34 +907,34 @@ public final class ColorOs17KeyboardRuntime {
                     if (!state.blurController.isCoexistingWithExternalBlur()) {
                         makeInnerSurfaceTransparent(v, state);
                     }
-                    if (t.tag.contains(".keyboard-header-area")) {
-                        styleHeaderDescendants(v, forceTextColors, cfg.oppoIconsEnabled,
+                    if (t.tag.contains(".keyboard-header-area") || t.tag.startsWith(".candidates-area")) {
+                        styleHeaderDescendants(v, cfg.oppoIconsEnabled,
                                 cfg.writingToolsGradientEnabled, lettersUppercase,
-                                keyTypeface, iconColor, palette.secondaryText, density, state);
+                                keyTypeface, iconColor, palette.secondaryText, cfg.keyGapDp, density, state);
                     }
                     break;
 
                 case KIND_LETTER_KEY:
                     applyGlassKey(v, CouiGlassKeyDrawable.ROLE_LETTER,
                             palette.letterKeyFill, palette.modifierActivatedFill,
-                            keyRadiusPx, keyLine, keyGlow, false, palette, density, state);
-                    styleKeyContent(v, false, forceTextColors, lettersUppercase, cfg, keyTypeface,
+                            keyRadiusPx, keyLine, keyGlow, false, palette, cfg.keyGapDp, density, state);
+                    styleKeyContent(v, false, lettersUppercase, cfg, keyTypeface,
                             palette.primaryText, palette.secondaryText, density, state);
                     break;
 
                 case KIND_MODIFIER_KEY:
                     applyGlassKey(v, CouiGlassKeyDrawable.ROLE_MODIFIER,
                             palette.modifierKeyFill, palette.modifierActivatedFill,
-                            keyRadiusPx, keyLine * 0.90f, keyGlow * 0.85f, false, palette, density, state);
-                    styleKeyContent(v, false, forceTextColors, lettersUppercase, cfg, keyTypeface,
+                            keyRadiusPx, keyLine * 0.90f, keyGlow * 0.85f, false, palette, cfg.keyGapDp, density, state);
+                    styleKeyContent(v, false, lettersUppercase, cfg, keyTypeface,
                             palette.primaryText, palette.secondaryText, density, state);
                     break;
 
                 case KIND_SPACE_KEY:
                     applyGlassKey(v, CouiGlassKeyDrawable.ROLE_SPACE,
                             palette.spaceKeyFill, palette.modifierActivatedFill,
-                            keyRadiusPx, keyLine, keyGlow, cfg.spacebarWaveformEnabled, palette, density, state);
-                    styleKeyContent(v, true, forceTextColors, lettersUppercase, cfg, keyTypeface,
+                            keyRadiusPx, keyLine, keyGlow, cfg.spacebarWaveformEnabled, palette, cfg.keyGapDp, density, state);
+                    styleKeyContent(v, true, lettersUppercase, cfg, keyTypeface,
                             palette.secondaryText, palette.secondaryText, density, state);
                     break;
 
@@ -945,14 +959,9 @@ public final class ColorOs17KeyboardRuntime {
                     }
                     applyGlassKey(pillTarget, CouiGlassKeyDrawable.ROLE_CIRCLE_PILL,
                             palette.circlePillFill, palette.modifierActivatedFill,
-                            999f, circleLine, circleGlow, false, palette, density, state);
-                    if (forceTextColors) {
-                        styleKeyContent(pillTarget, false, true, lettersUppercase, cfg, keyTypeface,
-                                palette.primaryText, palette.secondaryText, density, state);
-                    } else if (cfg.oppoIconsEnabled || cfg.writingToolsGradientEnabled) {
-                        applyOppoIconsInScope(pillTarget, iconColor, cfg.oppoIconsEnabled,
-                                cfg.writingToolsGradientEnabled, lettersUppercase, density, state);
-                    }
+                            999f, circleLine, circleGlow, false, palette, cfg.keyGapDp, density, state);
+                    styleKeyContent(pillTarget, false, lettersUppercase, cfg, keyTypeface,
+                            palette.primaryText, palette.secondaryText, density, state);
                     break;
                 }
 
@@ -972,8 +981,8 @@ public final class ColorOs17KeyboardRuntime {
                             chipRadius,
                             isTextEdit ? keyLine : keyLine * 0.9f,
                             isTextEdit ? keyGlow : keyGlow * 0.85f,
-                            false, palette, density, state);
-                    styleKeyContent(v, false, forceTextColors, lettersUppercase, cfg, keyTypeface,
+                            false, palette, cfg.keyGapDp, density, state);
+                    styleKeyContent(v, false, lettersUppercase, cfg, keyTypeface,
                             palette.primaryText, palette.secondaryText, density, state);
                     break;
                 }
@@ -990,7 +999,7 @@ public final class ColorOs17KeyboardRuntime {
                     clearToolbarNestedDrawables(pillTarget, t.tag, state);
                     applyGlassKey(pillTarget, CouiGlassKeyDrawable.ROLE_CIRCLE_PILL,
                             Color.TRANSPARENT, palette.modifierActivatedFill,
-                            999f, circleLine, circleGlow, false, palette, density, state);
+                            999f, circleLine, circleGlow, false, palette, cfg.keyGapDp, density, state);
                     boolean active = pillTarget.isSelected() || pillTarget.isActivated()
                             || v.isSelected() || v.isActivated()
                             || (pillTarget.getParent() instanceof View p && (p.isSelected() || p.isActivated()));
@@ -1009,10 +1018,10 @@ public final class ColorOs17KeyboardRuntime {
                     float tabRadius = Math.max(keyRadiusPx, 14f * density);
                     applyGlassKey(v, CouiGlassKeyDrawable.ROLE_CHIP,
                             palette.modifierKeyFill, palette.modifierActivatedFill,
-                            tabRadius, keyLine * 0.95f, keyGlow * 0.90f, false, palette, density, state);
+                            tabRadius, keyLine * 0.95f, keyGlow * 0.90f, false, palette, cfg.keyGapDp, density, state);
                     tintSelectableTabContent(v, palette.primaryText, palette.secondaryText, state);
                     if (cfg.oppoIconsEnabled) {
-                        applyOppoIconsInScope(v, iconColor, true, false, lettersUppercase, density, state);
+                        applyOppoIconsInScope(v, iconColor, true, false, lettersUppercase, cfg.keyGapDp, density, state);
                     }
                     break;
                 }
@@ -1021,8 +1030,8 @@ public final class ColorOs17KeyboardRuntime {
                     clearAllBackgroundAndForegroundForChildren(v, state);
                     applyGlassKey(v, CouiGlassKeyDrawable.ROLE_CHIP,
                             palette.chipFill, palette.modifierActivatedFill,
-                            999f, keyLine * 0.95f, keyGlow * 0.90f, false, palette, density, state);
-                    styleKeyContent(v, false, forceTextColors, lettersUppercase, cfg, keyTypeface,
+                            999f, keyLine * 0.95f, keyGlow * 0.90f, false, palette, cfg.keyGapDp, density, state);
+                    styleKeyContent(v, false, lettersUppercase, cfg, keyTypeface,
                             palette.primaryText, palette.secondaryText, density, state);
                     break;
 
@@ -1037,51 +1046,58 @@ public final class ColorOs17KeyboardRuntime {
                     break;
             }
         }
+        return layoutChanged;
     }
 
-    private static void applyRootTopBreathingRoom(View root, float density, SessionState state) {
+    private static boolean applyRootTopBreathingRoom(View root, float density, SessionState state) {
         if (!state.originalPaddings.containsKey(root)) {
             state.originalPaddings.put(root, new Rect(
                     root.getPaddingLeft(), root.getPaddingTop(),
                     root.getPaddingRight(), root.getPaddingBottom()));
         }
         Rect orig = state.originalPaddings.get(root);
-        if (orig == null) return;
+        if (orig == null) return false;
         int padTop = Math.max(orig.top, Math.round(7f * density));
         if (root.getPaddingTop() != padTop) {
             root.setPadding(orig.left, padTop, orig.right, orig.bottom);
+            return true;
         }
+        return false;
     }
 
-    private static void applyHeaderPadding(View header, int sidePaddingDp, float density, SessionState state) {
+    private static boolean applyHeaderPadding(View header, int sidePaddingDp, float density, SessionState state) {
         if (!state.originalPaddings.containsKey(header)) {
             state.originalPaddings.put(header, new Rect(
                     header.getPaddingLeft(), header.getPaddingTop(),
                     header.getPaddingRight(), header.getPaddingBottom()));
         }
         Rect orig = state.originalPaddings.get(header);
-        if (orig == null) return;
+        if (orig == null) return false;
         int padTop = Math.max(orig.top, Math.round(3f * density));
         int padBot = Math.max(orig.bottom, Math.round(5f * density));
         int desiredSide = Math.round(Math.max(7f, sidePaddingDp + 3f) * density);
         int padH = Math.max(orig.left, desiredSide);
         int padR = Math.max(orig.right, desiredSide);
+        boolean changed = false;
         if (header.getPaddingTop() != padTop || header.getPaddingBottom() != padBot
                 || header.getPaddingLeft() != padH || header.getPaddingRight() != padR) {
             header.setPadding(padH, padTop, padR, padBot);
+            changed = true;
         }
         if (header instanceof ViewGroup vg) {
             vg.setClipToPadding(false);
             vg.setClipChildren(false);
         }
+        return changed;
     }
 
     /**
      * Applies user-configurable left/right side margins to .keyboard-body-area cleanly
      * without altering vertical key row spacing.
      */
-    private static void applyBodySidePadding(SessionState state, int sidePaddingDp, float density) {
+    private static boolean applyBodySidePadding(SessionState state, int sidePaddingDp, float density) {
         int extraSidePx = Math.round(Math.max(0, sidePaddingDp) * density);
+        boolean changed = false;
         for (int i = 0, n = state.bodyAreas.size(); i < n; i++) {
             View body = state.bodyAreas.get(i).get();
             if (body == null || !body.isAttachedToWindow()) continue;
@@ -1096,8 +1112,10 @@ public final class ColorOs17KeyboardRuntime {
             int padR = orig.right + extraSidePx;
             if (body.getPaddingLeft() != padL || body.getPaddingRight() != padR || body.getPaddingTop() != orig.top) {
                 body.setPadding(padL, orig.top, padR, orig.bottom);
+                changed = true;
             }
         }
+        return changed;
     }
 
     private static void configureAccessPointsBarAlignment(
@@ -1306,6 +1324,35 @@ public final class ColorOs17KeyboardRuntime {
         v.setForeground(null);
     }
 
+    /**
+     * Suppresses native RenderNode elevation shadows on translucent glass keycaps (e.g. from
+     * Gboard bordered theme elevation rules) so HWUI shadow frames and inscribed-rect cutouts
+     * do not bleed through beneath CouiGlassKeyDrawable.
+     */
+    private static void clearElevationAndShadow(View v, SessionState state) {
+        float elevation = v.getElevation();
+        if (elevation != 0f) {
+            if (!state.originalElevations.containsKey(v)) {
+                state.originalElevations.put(v, elevation);
+            }
+            v.setElevation(0f);
+        }
+        float translationZ = v.getTranslationZ();
+        if (translationZ != 0f) {
+            if (!state.originalTranslationZs.containsKey(v)) {
+                state.originalTranslationZs.put(v, translationZ);
+            }
+            v.setTranslationZ(0f);
+        }
+        StateListAnimator animator = v.getStateListAnimator();
+        if (animator != null) {
+            if (!state.originalStateListAnimators.containsKey(v)) {
+                state.originalStateListAnimators.put(v, animator);
+            }
+            v.setStateListAnimator(null);
+        }
+    }
+
     private static void makeInnerSurfaceTransparent(View v, SessionState state) {
         Drawable bg = v.getBackground();
         if (bg == null) return;
@@ -1326,6 +1373,7 @@ public final class ColorOs17KeyboardRuntime {
             float innerGlowAlpha,
             boolean showSpacebarWaveform,
             ColorOs17Palette palette,
+            int keyGapDp,
             float density,
             SessionState state) {
         Drawable current = view.getBackground();
@@ -1343,13 +1391,22 @@ public final class ColorOs17KeyboardRuntime {
         CouiGlassKeyDrawable glass;
         if (current instanceof CouiGlassKeyDrawable existing) {
             glass = existing;
+            if (glass.getAppliedKeyGapDp() != keyGapDp
+                    && (role == CouiGlassKeyDrawable.ROLE_LETTER
+                    || role == CouiGlassKeyDrawable.ROLE_MODIFIER
+                    || role == CouiGlassKeyDrawable.ROLE_SPACE)) {
+                Rect visualInset = extractVisualInset(glass.getOriginal(), role, density);
+                normalizeKeyVisualInset(visualInset, view, role, keyGapDp, density);
+                glass.setVisualInset(visualInset);
+                glass.setAppliedKeyGapDp(keyGapDp);
+            }
         } else {
             Rect visualInset = extractVisualInset(current, role, density);
             if (role == CouiGlassKeyDrawable.ROLE_LETTER
                     || role == CouiGlassKeyDrawable.ROLE_MODIFIER
                     || role == CouiGlassKeyDrawable.ROLE_SPACE) {
                 // Uniform horizontal key spacing across letters, spacebar, and modifiers.
-                normalizeKeyVisualInset(visualInset, view, role, density);
+                normalizeKeyVisualInset(visualInset, view, role, keyGapDp, density);
             } else if (role == CouiGlassKeyDrawable.ROLE_CHIP && visualInset.isEmpty()) {
                 int p = Math.round(3.5f * density);
                 visualInset.set(p, p, p, p);
@@ -1357,6 +1414,7 @@ public final class ColorOs17KeyboardRuntime {
             Rect pad = new Rect();
             boolean hasPad = current != null && current.getPadding(pad);
             glass = new CouiGlassKeyDrawable(current, role, density, visualInset, pad, hasPad);
+            glass.setAppliedKeyGapDp(keyGapDp);
             state.replacedBackgrounds.put(view, current);
             view.setBackground(glass);
         }
@@ -1373,11 +1431,13 @@ public final class ColorOs17KeyboardRuntime {
         // Clear Gboard's Material backgroundTintList so it does not paint an opaque veil over glass.
         clearBackgroundTint(view, state);
 
-        // Remove Gboard's rectangular foreground ripple overlay so spotlight and neighbor glow read cleanly.
+        // Remove Gboard's rectangular foreground ripple overlay and native elevation shadow so
+        // spotlight, neighbor glow, and translucent glass fills render cleanly.
         if (role == CouiGlassKeyDrawable.ROLE_LETTER
                 || role == CouiGlassKeyDrawable.ROLE_MODIFIER
                 || role == CouiGlassKeyDrawable.ROLE_SPACE) {
             clearRedundantForeground(view, state);
+            clearElevationAndShadow(view, state);
         }
 
         glass.updateStyle(
@@ -1393,33 +1453,48 @@ public final class ColorOs17KeyboardRuntime {
     }
 
     /**
-     * Preserves Gboard's native vertical insets (keeping Enter aligned with the bottom row,
-     * spacebar full-height, and labels vertically centered) while normalizing horizontal gaps
-     * and widening the Shift-to-Z and M-to-Backspace breathing gap.
+     * Preserves Gboard's native vertical insets at default spacing (keeping Enter aligned with the
+     * bottom row, spacebar full-height, and labels vertically centered) while scaling horizontal
+     * and vertical keycap gaps cleanly according to {@code keyGapDp}.
      */
-    private static void normalizeKeyVisualInset(Rect inset, View view, int role, float density) {
+    private static void normalizeKeyVisualInset(Rect inset, View view, int role, int keyGapDp, float density) {
+        int deltaPx = Math.round((keyGapDp - ColorOs17Prefs.DEFAULT_KEY_GAP_DP) * 0.5f * density);
+        int minH = Math.round(-2.5f * density);
+        int minV = Math.round(1.5f * density);
+        int maxVAdd = Math.round(6f * density);
+
         if (role == CouiGlassKeyDrawable.ROLE_SPACE) {
             // Gboard's .space_bar already has ~3dp horizontal margin inside its SoftKeyView slot;
-            // adding uniformH on top doubled the gap next to Emoji and Period (~23px vs 14px).
-            inset.left = 0;
-            inset.right = 0;
+            // apply only the delta relative to default so spacebar matches neighbor key gaps.
+            inset.left = Math.max(minH, deltaPx);
+            inset.right = Math.max(minH, deltaPx);
+            if (deltaPx != 0) {
+                int minTop = inset.top > 0 ? minV : 0;
+                int minBot = inset.bottom > 0 ? minV : 0;
+                inset.top = Math.max(minTop, Math.min(inset.top + maxVAdd, inset.top + deltaPx));
+                inset.bottom = Math.max(minBot, Math.min(inset.bottom + maxVAdd, inset.bottom + deltaPx));
+            }
             return;
         }
-        int uniformH = Math.round(2.65f * density);
+        int uniformH = Math.round(keyGapDp * 0.5f * density);
         inset.left = uniformH;
         inset.right = uniformH;
         // Preserve Gboard's extracted vertical insets; only supply a safe fallback if empty
-        if (inset.top == 0 && inset.bottom == 0 && role != CouiGlassKeyDrawable.ROLE_SPACE) {
+        if (inset.top == 0 && inset.bottom == 0) {
             int fallbackV = Math.round(4.8f * density);
             inset.top = fallbackV;
             inset.bottom = fallbackV;
+        }
+        if (deltaPx != 0) {
+            inset.top = Math.max(minV, Math.min(inset.top + maxVAdd, inset.top + deltaPx));
+            inset.bottom = Math.max(minV, Math.min(inset.bottom + maxVAdd, inset.bottom + deltaPx));
         }
 
         if (role == CouiGlassKeyDrawable.ROLE_MODIFIER && view != null) {
             Object rawTag = view.getTag();
             String tag = rawTag instanceof String s ? s : "";
             String desc = resolveKeyContentDescription(view);
-            int extraGap = Math.round(5.3f * density); // 2x total gap between Shift<->Z & M<->Backspace
+            int extraGap = Math.round(keyGapDp * density); // 2x total gap between Shift<->Z & M<->Backspace
             if (tag.contains(".for-capslock-key") || tag.contains(".for-shift-key")
                     || desc.contains("shift") || desc.contains("caps")) {
                 inset.right += extraGap;
@@ -1427,6 +1502,20 @@ public final class ColorOs17KeyboardRuntime {
                 inset.left += extraGap;
             }
         }
+    }
+
+    private static void adjustInsetForKeyGap(Rect inset, int keyGapDp, float density) {
+        int deltaPx = Math.round((keyGapDp - ColorOs17Prefs.DEFAULT_KEY_GAP_DP) * 0.5f * density);
+        if (deltaPx == 0) return;
+        int minH = Math.round(-2.5f * density);
+        int minV = Math.round(1.5f * density);
+        int maxVAdd = Math.round(6f * density);
+        inset.left = Math.max(minH, inset.left + deltaPx);
+        inset.right = Math.max(minH, inset.right + deltaPx);
+        int minTop = inset.top > 0 ? minV : 0;
+        int minBot = inset.bottom > 0 ? minV : 0;
+        inset.top = Math.max(minTop, Math.min(inset.top + maxVAdd, inset.top + deltaPx));
+        inset.bottom = Math.max(minBot, Math.min(inset.bottom + maxVAdd, inset.bottom + deltaPx));
     }
 
     private static void clearBackgroundTint(View view, SessionState state) {
@@ -1461,14 +1550,22 @@ public final class ColorOs17KeyboardRuntime {
                 CouiGlassKeyDrawable glass;
                 if (currentImg instanceof CouiGlassKeyDrawable existing) {
                     glass = existing;
+                    if (glass.getAppliedKeyGapDp() != cfg.keyGapDp) {
+                        Rect visualInset = extractVisualInset(glass.getOriginal(), CouiGlassKeyDrawable.ROLE_LETTER, density);
+                        adjustInsetForKeyGap(visualInset, cfg.keyGapDp, density);
+                        glass.setVisualInset(visualInset);
+                        glass.setAppliedKeyGapDp(cfg.keyGapDp);
+                    }
                 } else {
                     Drawable orig = (currentImg instanceof CouiActionKeyDrawable act)
                             ? act.getOriginal() : currentImg;
                     Rect visualInset = extractVisualInset(orig, CouiGlassKeyDrawable.ROLE_LETTER, density);
+                    adjustInsetForKeyGap(visualInset, cfg.keyGapDp, density);
                     Rect pad = new Rect();
                     boolean hasPad = orig != null && orig.getPadding(pad);
                     glass = new CouiGlassKeyDrawable(
                             orig, CouiGlassKeyDrawable.ROLE_LETTER, density, visualInset, pad, hasPad);
+                    glass.setAppliedKeyGapDp(cfg.keyGapDp);
                     if (!state.replacedImageDrawables.containsKey(img)) {
                         state.replacedImageDrawables.put(img, orig);
                     }
@@ -1491,14 +1588,22 @@ public final class ColorOs17KeyboardRuntime {
                 CouiGlassKeyDrawable glass;
                 if (currentBg instanceof CouiGlassKeyDrawable existing) {
                     glass = existing;
+                    if (glass.getAppliedKeyGapDp() != cfg.keyGapDp) {
+                        Rect visualInset = extractVisualInset(glass.getOriginal(), CouiGlassKeyDrawable.ROLE_LETTER, density);
+                        adjustInsetForKeyGap(visualInset, cfg.keyGapDp, density);
+                        glass.setVisualInset(visualInset);
+                        glass.setAppliedKeyGapDp(cfg.keyGapDp);
+                    }
                 } else {
                     Drawable orig = (currentBg instanceof CouiActionKeyDrawable act)
                             ? act.getOriginal() : currentBg;
                     Rect visualInset = extractVisualInset(orig, CouiGlassKeyDrawable.ROLE_LETTER, density);
+                    adjustInsetForKeyGap(visualInset, cfg.keyGapDp, density);
                     Rect pad = new Rect();
                     boolean hasPad = orig != null && orig.getPadding(pad);
                     glass = new CouiGlassKeyDrawable(
                             orig, CouiGlassKeyDrawable.ROLE_LETTER, density, visualInset, pad, hasPad);
+                    glass.setAppliedKeyGapDp(cfg.keyGapDp);
                     if (!state.replacedBackgrounds.containsKey(view)) {
                         state.replacedBackgrounds.put(view, orig);
                     }
@@ -1520,13 +1625,21 @@ public final class ColorOs17KeyboardRuntime {
             CouiActionKeyDrawable action;
             if (currentImg instanceof CouiActionKeyDrawable existing) {
                 action = existing;
+                if (action.getAppliedKeyGapDp() != cfg.keyGapDp) {
+                    Rect visualInset = extractVisualInset(action.getOriginal(), CouiGlassKeyDrawable.ROLE_LETTER, density);
+                    adjustInsetForKeyGap(visualInset, cfg.keyGapDp, density);
+                    action.setVisualInset(visualInset);
+                    action.setAppliedKeyGapDp(cfg.keyGapDp);
+                }
             } else {
                 Drawable orig = (currentImg instanceof CouiGlassKeyDrawable gl)
                         ? gl.getOriginal() : currentImg;
                 Rect visualInset = extractVisualInset(orig, CouiGlassKeyDrawable.ROLE_LETTER, density);
+                adjustInsetForKeyGap(visualInset, cfg.keyGapDp, density);
                 Rect pad = new Rect();
                 boolean hasPad = orig != null && orig.getPadding(pad);
                 action = new CouiActionKeyDrawable(orig, density, visualInset, pad, hasPad);
+                action.setAppliedKeyGapDp(cfg.keyGapDp);
                 if (!state.replacedImageDrawables.containsKey(img)) {
                     state.replacedImageDrawables.put(img, orig);
                 }
@@ -1549,13 +1662,21 @@ public final class ColorOs17KeyboardRuntime {
             CouiActionKeyDrawable action;
             if (currentBg instanceof CouiActionKeyDrawable existing) {
                 action = existing;
+                if (action.getAppliedKeyGapDp() != cfg.keyGapDp) {
+                    Rect visualInset = extractVisualInset(action.getOriginal(), CouiGlassKeyDrawable.ROLE_LETTER, density);
+                    adjustInsetForKeyGap(visualInset, cfg.keyGapDp, density);
+                    action.setVisualInset(visualInset);
+                    action.setAppliedKeyGapDp(cfg.keyGapDp);
+                }
             } else {
                 Drawable orig = (currentBg instanceof CouiGlassKeyDrawable gl)
                         ? gl.getOriginal() : currentBg;
                 Rect visualInset = extractVisualInset(orig, CouiGlassKeyDrawable.ROLE_LETTER, density);
+                adjustInsetForKeyGap(visualInset, cfg.keyGapDp, density);
                 Rect pad = new Rect();
                 boolean hasPad = orig != null && orig.getPadding(pad);
                 action = new CouiActionKeyDrawable(orig, density, visualInset, pad, hasPad);
+                action.setAppliedKeyGapDp(cfg.keyGapDp);
                 if (!state.replacedBackgrounds.containsKey(view)) {
                     state.replacedBackgrounds.put(view, orig);
                 }
@@ -1756,7 +1877,6 @@ public final class ColorOs17KeyboardRuntime {
     private static void styleKeyContent(
             View keyBgView,
             boolean isSpaceBar,
-            boolean forceTextColors,
             boolean lettersUppercase,
             ColorOs17Prefs.Config cfg,
             Typeface keyTypeface,
@@ -1779,7 +1899,7 @@ public final class ColorOs17KeyboardRuntime {
                 }
             }
         }
-        styleKeyScopeRecursive(scope, keyBgView, isSpaceBar, forceTextColors, lettersUppercase, cfg,
+        styleKeyScopeRecursive(scope, keyBgView, isSpaceBar, lettersUppercase, cfg,
                 keyTypeface, primaryColor, secondaryColor, density, state);
     }
 
@@ -1787,7 +1907,6 @@ public final class ColorOs17KeyboardRuntime {
             View view,
             View keyBgView,
             boolean isSpaceBar,
-            boolean forceTextColors,
             boolean lettersUppercase,
             ColorOs17Prefs.Config cfg,
             Typeface keyTypeface,
@@ -1826,16 +1945,17 @@ public final class ColorOs17KeyboardRuntime {
             if (!isSubLabel) {
                 applyKeyFontScale(tv, cfg.keyFontScalePct, state);
             }
-            if (forceTextColors) {
-                int color = isSubLabel ? secondaryColor : primaryColor;
-                if (!state.originalTextColors.containsKey(tv)) {
-                    state.originalTextColors.put(tv, tv.getTextColors());
-                }
-                tv.setTextColor(color);
-                if (tag.contains(".label.for-function-key")
-                        || (state.tintCanary == null && !isSubLabel && tv.getText() != null && tv.getText().length() > 0)) {
-                    state.tintCanary = new WeakReference<>(tv);
-                }
+            int color = isSubLabel ? secondaryColor : primaryColor;
+            if (!state.originalTextColors.containsKey(tv)) {
+                state.originalTextColors.put(tv, tv.getTextColors());
+            }
+            tv.setTextColor(color);
+            if (tag.contains(".label.for-prime-page-switch")) {
+                state.switchKeyCanary = new WeakReference<>(tv);
+            }
+            if (tag.contains(".label.for-function-key")
+                    || (state.tintCanary == null && !isSubLabel && tv.getText() != null && tv.getText().length() > 0)) {
+                state.tintCanary = new WeakReference<>(tv);
             }
         } else if (view instanceof ImageView img) {
             if (isBackgroundOrBorderImageView(img, view == keyBgView, tag, isSpaceBar)) {
@@ -1844,22 +1964,20 @@ public final class ColorOs17KeyboardRuntime {
             // Swap native ColorOS 17 outline icons (Toolbox, Mic, Shift/Caps, Backspace, Emoji, Writing Tools)
             if ((cfg.oppoIconsEnabled || cfg.writingToolsGradientEnabled)
                     && tryApplyOppoIcon(img, tag, primaryColor, cfg.oppoIconsEnabled,
-                    cfg.writingToolsGradientEnabled, lettersUppercase, density, state)) {
+                    cfg.writingToolsGradientEnabled, lettersUppercase, cfg.keyGapDp, density, state)) {
                 return;
             }
-            if (forceTextColors) {
-                if (!state.originalImageTints.containsKey(img)) {
-                    state.originalImageTints.put(img, img.getImageTintList());
-                }
-                img.setImageTintList(ColorStateList.valueOf(primaryColor));
-                img.setColorFilter(primaryColor, PorterDuff.Mode.SRC_IN);
-                if (tag.contains(".icon.for-function-key")) {
-                    state.iconTintCanary = new WeakReference<>(img);
-                }
+            if (!state.originalImageTints.containsKey(img)) {
+                state.originalImageTints.put(img, img.getImageTintList());
+            }
+            img.setImageTintList(ColorStateList.valueOf(primaryColor));
+            img.setColorFilter(primaryColor, PorterDuff.Mode.SRC_IN);
+            if (tag.contains(".icon.for-function-key")) {
+                state.iconTintCanary = new WeakReference<>(img);
             }
         } else if (view instanceof ViewGroup group) {
             for (int i = 0, c = group.getChildCount(); i < c; i++) {
-                styleKeyScopeRecursive(group.getChildAt(i), keyBgView, isSpaceBar, forceTextColors,
+                styleKeyScopeRecursive(group.getChildAt(i), keyBgView, isSpaceBar,
                         lettersUppercase, cfg, keyTypeface, primaryColor, secondaryColor, density, state);
             }
         }
@@ -1896,6 +2014,7 @@ public final class ColorOs17KeyboardRuntime {
             boolean oppoIconsEnabled,
             boolean writingToolsGradient,
             boolean lettersUppercase,
+            int keyGapDp,
             float density,
             SessionState state) {
         if (view == null || view.getVisibility() != View.VISIBLE) return;
@@ -1903,11 +2022,11 @@ public final class ColorOs17KeyboardRuntime {
             Object rawTag = view.getTag();
             String tag = rawTag instanceof String s ? s : "";
             tryApplyOppoIcon(img, tag, iconColor, oppoIconsEnabled, writingToolsGradient,
-                    lettersUppercase, density, state);
+                    lettersUppercase, keyGapDp, density, state);
         } else if (view instanceof ViewGroup vg) {
             for (int i = 0, c = vg.getChildCount(); i < c; i++) {
                 applyOppoIconsInScope(vg.getChildAt(i), iconColor, oppoIconsEnabled,
-                        writingToolsGradient, lettersUppercase, density, state);
+                        writingToolsGradient, lettersUppercase, keyGapDp, density, state);
             }
         }
     }
@@ -1993,6 +2112,7 @@ public final class ColorOs17KeyboardRuntime {
             boolean oppoIconsEnabled,
             boolean writingToolsGradient,
             boolean lettersUppercase,
+            int keyGapDp,
             float density,
             SessionState state) {
         int iconType = 0;
@@ -2059,8 +2179,8 @@ public final class ColorOs17KeyboardRuntime {
                 iconType = CouiVectorIcons.ICON_SHIFT;
             }
             sizeDp = 26.5f; // +8% larger Shift icon
-            // Visually center inside the narrower Shift keycap (inset.right has +5.3dp extra gap)
-            img.setTranslationX(-2.65f * density);
+            // Visually center inside the narrower Shift keycap (inset.right has extra gap = keyGapDp)
+            img.setTranslationX(-Math.round(keyGapDp * density) * 0.5f);
             state.shiftIconCanary = new WeakReference<>(img);
         } else if (isNavBackIcon(img)) {
             iconType = CouiVectorIcons.ICON_BACK_ARROW;
@@ -2073,8 +2193,8 @@ public final class ColorOs17KeyboardRuntime {
             } else if (desc.contains("delete") || desc.contains("backspace")) {
                 iconType = CouiVectorIcons.ICON_BACKSPACE;
                 sizeDp = 26.5f; // +4% larger Backspace icon
-                // Visually center inside the narrower Backspace keycap (inset.left has +5.3dp extra gap)
-                img.setTranslationX(2.65f * density);
+                // Visually center inside the narrower Backspace keycap (inset.left has extra gap = keyGapDp)
+                img.setTranslationX(Math.round(keyGapDp * density) * 0.5f);
             } else {
                 // Fallback identification for bottom-row Emoji key (.keytop.for-bottom-key without .dark)
                 if (img.getParent() instanceof View parent) {
@@ -2200,13 +2320,13 @@ public final class ColorOs17KeyboardRuntime {
 
     private static void styleHeaderDescendants(
             View view,
-            boolean forceTextColors,
             boolean oppoIconsEnabled,
             boolean writingToolsGradient,
             boolean lettersUppercase,
             Typeface keyTypeface,
             int primaryColor,
             int secondaryColor,
+            int keyGapDp,
             float density,
             SessionState state) {
         if (view == null || view.getVisibility() != View.VISIBLE) return;
@@ -2217,19 +2337,29 @@ public final class ColorOs17KeyboardRuntime {
             if (keyTypeface != null) {
                 applyKeyTypeface(tv, keyTypeface, state);
             }
-            if (forceTextColors) {
-                if (!state.originalTextColors.containsKey(tv)) {
-                    state.originalTextColors.put(tv, tv.getTextColors());
-                }
-                tv.setTextColor(primaryColor);
+            if (!state.originalTextColors.containsKey(tv)) {
+                state.originalTextColors.put(tv, tv.getTextColors());
+            }
+            tv.setTextColor(primaryColor);
+            if (tag.contains(".for-candidate-key") || tag.contains("suggestion")) {
+                state.candidateCanary = new WeakReference<>(tv);
             }
         } else if (view instanceof ImageView img) {
             if ((oppoIconsEnabled || writingToolsGradient)
                     && tryApplyOppoIcon(img, tag, primaryColor, oppoIconsEnabled,
-                    writingToolsGradient, lettersUppercase, density, state)) {
+                    writingToolsGradient, lettersUppercase, keyGapDp, density, state)) {
                 return;
             }
-            if (forceTextColors && !isBackgroundOrBorderImageView(img, false, tag, false)) {
+            if (tag.contains(".divider.vertical.for-candidate-key")) {
+                if (!state.originalImageTints.containsKey(img)) {
+                    state.originalImageTints.put(img, img.getImageTintList());
+                }
+                int divColor = Color.argb(
+                        Math.max(20, Color.alpha(secondaryColor) / 3),
+                        Color.red(primaryColor), Color.green(primaryColor), Color.blue(primaryColor));
+                img.setImageTintList(ColorStateList.valueOf(divColor));
+                img.setColorFilter(divColor, PorterDuff.Mode.SRC_IN);
+            } else if (!isBackgroundOrBorderImageView(img, false, tag, false)) {
                 if (!state.originalImageTints.containsKey(img)) {
                     state.originalImageTints.put(img, img.getImageTintList());
                 }
@@ -2238,9 +2368,9 @@ public final class ColorOs17KeyboardRuntime {
             }
         } else if (view instanceof ViewGroup group) {
             for (int i = 0, c = group.getChildCount(); i < c; i++) {
-                styleHeaderDescendants(group.getChildAt(i), forceTextColors, oppoIconsEnabled,
+                styleHeaderDescendants(group.getChildAt(i), oppoIconsEnabled,
                         writingToolsGradient, lettersUppercase, keyTypeface, primaryColor,
-                        secondaryColor, density, state);
+                        secondaryColor, keyGapDp, density, state);
             }
         }
     }
@@ -2465,6 +2595,30 @@ public final class ColorOs17KeyboardRuntime {
         }
         state.originalBackgroundTints.clear();
 
+        for (Map.Entry<View, Float> e : state.originalElevations.entrySet()) {
+            try {
+                e.getKey().setElevation(e.getValue());
+            } catch (Throwable ignored) {
+            }
+        }
+        state.originalElevations.clear();
+
+        for (Map.Entry<View, Float> e : state.originalTranslationZs.entrySet()) {
+            try {
+                e.getKey().setTranslationZ(e.getValue());
+            } catch (Throwable ignored) {
+            }
+        }
+        state.originalTranslationZs.clear();
+
+        for (Map.Entry<View, StateListAnimator> e : state.originalStateListAnimators.entrySet()) {
+            try {
+                e.getKey().setStateListAnimator(e.getValue());
+            } catch (Throwable ignored) {
+            }
+        }
+        state.originalStateListAnimators.clear();
+
         for (TextView tv : state.subLabelViews.keySet()) {
             try {
                 tv.setAlpha(1f);
@@ -2486,6 +2640,8 @@ public final class ColorOs17KeyboardRuntime {
         restoreTintedViews(state);
 
         state.tintCanary = null;
+        state.switchKeyCanary = null;
+        state.candidateCanary = null;
         state.iconTintCanary = null;
         state.micIconCanary = null;
         state.entryIconCanary = null;
@@ -2493,6 +2649,8 @@ public final class ColorOs17KeyboardRuntime {
         state.actionIconCanary = null;
         state.letterCaseCanary = null;
         state.appliedLettersUppercase = false;
+        state.preDrawSkipCount = 0;
+        state.appliedKeyGapDp = -1;
         state.targets.clear();
         state.wrapperClearTargets.clear();
         state.bodyAreas.clear();
@@ -2531,6 +2689,9 @@ public final class ColorOs17KeyboardRuntime {
         final Map<View, Rect> originalPaddings = new IdentityHashMap<>();
         final Map<View, Float> originalAlphas = new IdentityHashMap<>();
         final Map<View, ColorStateList> originalBackgroundTints = new IdentityHashMap<>();
+        final Map<View, Float> originalElevations = new IdentityHashMap<>();
+        final Map<View, Float> originalTranslationZs = new IdentityHashMap<>();
+        final Map<View, StateListAnimator> originalStateListAnimators = new IdentityHashMap<>();
         final Map<View, Drawable> originalSurfaceBackgrounds = new IdentityHashMap<>();
         final Map<View, Drawable> replacedBackgrounds = new IdentityHashMap<>();
         final Map<View, Drawable> replacedForegrounds = new IdentityHashMap<>();
@@ -2554,6 +2715,8 @@ public final class ColorOs17KeyboardRuntime {
         View.OnLayoutChangeListener layoutListener;
         WeakReference<View> keyboardRoot;
         WeakReference<TextView> tintCanary;
+        WeakReference<TextView> switchKeyCanary;
+        WeakReference<TextView> candidateCanary;
         WeakReference<ImageView> iconTintCanary;
         WeakReference<ImageView> micIconCanary;
         WeakReference<ImageView> entryIconCanary;
@@ -2565,6 +2728,7 @@ public final class ColorOs17KeyboardRuntime {
         boolean hiding;
         boolean wasApplied;
         boolean appliedLettersUppercase;
+        int preDrawSkipCount;
         Runnable hideCleanup;
 
         int appliedConfigVersion = -1;
@@ -2572,6 +2736,7 @@ public final class ColorOs17KeyboardRuntime {
         int appliedAccent;
         int appliedEnterMode = -1;
         int appliedSidePaddingDp = -1;
+        int appliedKeyGapDp = -1;
         int appliedFontScalePct = -1;
         int appliedRootW = -1;
         int appliedRootH = -1;

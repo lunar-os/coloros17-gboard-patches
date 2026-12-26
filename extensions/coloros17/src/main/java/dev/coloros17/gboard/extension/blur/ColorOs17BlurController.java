@@ -79,6 +79,15 @@ public final class ColorOs17BlurController {
     private boolean coexistingWithExternalBlur;
     private boolean firstCommitScheduled;
 
+    // Saved IME window navigation bar state for clean restore when disabled
+    private Window styledWindow;
+    private int originalNavBarColor;
+    private boolean originalNavBarContrastEnforced;
+    private boolean hasOriginalNavBarContrast;
+    private int originalSystemBarsAppearance;
+    private boolean hasOriginalAppearance;
+    private int originalSystemUiVisibility;
+
     public boolean isCoexistingWithExternalBlur() {
         return coexistingWithExternalBlur;
     }
@@ -150,21 +159,30 @@ public final class ColorOs17BlurController {
                 && BLUR_FAILURES.get() < MAX_BLUR_FAILURES;
 
         if (!externalBlur) {
-            boolean wantNav = isDocked && cfg.seamlessNavBar && inputView != null
-                    && inputView.getPaddingBottom() > 0;
+            int navHeight = isDocked ? resolveDockedNavHeight(inputView, keyboardRoot, density) : 0;
+            boolean wantNav = isDocked && cfg.seamlessNavBar;
             float bottomRadius = isDocked ? 0f : topRadius;
 
-            if (wantNav && wantBlur) {
-                navStripJoined = updateNavigationStrip(inputView, cfg.blurRadiusPx, palette.panelFill);
-                if (navStripJoined && window != null) {
-                    makeWindowNavBarTransparent(window);
+            if (wantNav && navHeight > 0) {
+                if (wantBlur) {
+                    navStripJoined = updateNavigationStrip(inputView, navHeight, cfg.blurRadiusPx, palette.panelFill);
+                } else {
+                    navStripJoined = updateSolidNavigationStrip(inputView, navHeight, palette.panelFill);
+                }
+                if (window != null) {
+                    applyWindowNavBarStyle(
+                            window,
+                            navStripJoined ? Color.TRANSPARENT : palette.panelFill,
+                            !palette.dark);
                 }
             } else {
                 clearNavigationStrip();
                 navStripJoined = false;
-                if (wantNav && inputView != null && inputView.getPaddingBottom() > 0) {
-                    // Solid tier seamless nav tint matching panel fill
-                    updateSolidNavigationStrip(inputView, palette.panelFill);
+                if (wantNav && window != null) {
+                    // Navigation bar sits outside InputView: match its background & icon contrast directly.
+                    applyWindowNavBarStyle(window, palette.panelFill, !palette.dark);
+                } else {
+                    restoreWindowNavBarState();
                 }
             }
 
@@ -174,6 +192,7 @@ public final class ColorOs17BlurController {
             // Defer blur & nav strip to external Frosted Glass, clean up ours if previously installed.
             restoreRootBackgroundIfOwned();
             clearNavigationStrip();
+            restoreWindowNavBarState();
         }
 
         // Apply the top panel contour rim overlay in both standalone and coexisting modes.
@@ -325,12 +344,27 @@ public final class ColorOs17BlurController {
                 true);
     }
 
-    private boolean updateNavigationStrip(View inputView, int blurRadiusPx, int panelFill) {
+    private static int resolveDockedNavHeight(View inputView, View keyboardRoot, float density) {
+        if (inputView == null) return 0;
+        int padBottom = inputView.getPaddingBottom();
+        if (padBottom > 0) return padBottom;
+        int inputH = inputView.getHeight();
+        if (keyboardRoot == null || inputH <= 0) return 0;
+        int[] inLoc = new int[2];
+        int[] rootLoc = new int[2];
+        inputView.getLocationInWindow(inLoc);
+        keyboardRoot.getLocationInWindow(rootLoc);
+        int rootBottomInInput = (rootLoc[1] - inLoc[1]) + keyboardRoot.getHeight();
+        int below = inputH - rootBottomInInput;
+        int maxNav = Math.round(96f * density);
+        return (below > 0 && below <= maxNav) ? below : 0;
+    }
+
+    private boolean updateNavigationStrip(View inputView, int navHeight, int blurRadiusPx, int panelFill) {
         try {
-            int padBottom = inputView.getPaddingBottom();
             int w = inputView.getWidth();
             int h = inputView.getHeight();
-            if (padBottom <= 0 || w <= 0 || h <= padBottom) {
+            if (navHeight <= 0 || w <= 0 || h <= navHeight) {
                 clearNavigationStrip();
                 return false;
             }
@@ -340,7 +374,7 @@ public final class ColorOs17BlurController {
                     || navOverlayDrawable == null
                     || navRawBlurDrawable == null;
 
-            Rect next = new Rect(0, h - padBottom, w, h);
+            Rect next = new Rect(0, h - navHeight, w, h);
             if (recreate) {
                 clearNavigationStrip();
                 Drawable blur = createBackgroundBlurDrawable(inputView, blurRadiusPx, 0f, 0f, 0f, 0f);
@@ -383,13 +417,12 @@ public final class ColorOs17BlurController {
         }
     }
 
-    private void updateSolidNavigationStrip(View inputView, int panelFill) {
+    private boolean updateSolidNavigationStrip(View inputView, int navHeight, int panelFill) {
         try {
-            int padBottom = inputView.getPaddingBottom();
             int w = inputView.getWidth();
             int h = inputView.getHeight();
-            if (padBottom <= 0 || w <= 0 || h <= padBottom) return;
-            Rect next = new Rect(0, h - padBottom, w, h);
+            if (navHeight <= 0 || w <= 0 || h <= navHeight) return false;
+            Rect next = new Rect(0, h - navHeight, w, h);
             if (navInputView != inputView || navTintDrawable == null || navOverlayDrawable != null) {
                 clearNavigationStrip();
                 navInputView = inputView;
@@ -409,20 +442,89 @@ public final class ColorOs17BlurController {
                 navBounds.set(next);
                 navTintDrawable.setBounds(navBounds);
             }
+            return true;
         } catch (Throwable ignored) {
+            return false;
         }
     }
 
-    private void makeWindowNavBarTransparent(Window window) {
+    @SuppressWarnings("deprecation")
+    private void applyWindowNavBarStyle(Window window, int navBarColor, boolean lightNavIcons) {
         try {
-            if (window.getNavigationBarColor() != Color.TRANSPARENT) {
-                window.setNavigationBarColor(Color.TRANSPARENT);
+            if (styledWindow != window) {
+                restoreWindowNavBarState();
+                styledWindow = window;
+                originalNavBarColor = window.getNavigationBarColor();
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    originalNavBarContrastEnforced = window.isNavigationBarContrastEnforced();
+                    hasOriginalNavBarContrast = true;
+                }
+                View decor = window.peekDecorView();
+                if (decor != null) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        android.view.WindowInsetsController ctrl = decor.getWindowInsetsController();
+                        if (ctrl != null) {
+                            originalSystemBarsAppearance = ctrl.getSystemBarsAppearance();
+                            hasOriginalAppearance = true;
+                        }
+                    } else {
+                        originalSystemUiVisibility = decor.getSystemUiVisibility();
+                    }
+                }
+            }
+            if (window.getNavigationBarColor() != navBarColor) {
+                window.setNavigationBarColor(navBarColor);
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 window.setNavigationBarContrastEnforced(false);
             }
+            View decor = window.peekDecorView();
+            if (decor != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    android.view.WindowInsetsController ctrl = decor.getWindowInsetsController();
+                    if (ctrl != null) {
+                        int flag = android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                        ctrl.setSystemBarsAppearance(lightNavIcons ? flag : 0, flag);
+                    }
+                } else {
+                    int vis = decor.getSystemUiVisibility();
+                    int flag = View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                    int next = lightNavIcons ? (vis | flag) : (vis & ~flag);
+                    if (next != vis) {
+                        decor.setSystemUiVisibility(next);
+                    }
+                }
+            }
         } catch (Throwable ignored) {
         }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void restoreWindowNavBarState() {
+        Window window = styledWindow;
+        if (window == null) return;
+        try {
+            window.setNavigationBarColor(originalNavBarColor);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && hasOriginalNavBarContrast) {
+                window.setNavigationBarContrastEnforced(originalNavBarContrastEnforced);
+            }
+            View decor = window.peekDecorView();
+            if (decor != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasOriginalAppearance) {
+                    android.view.WindowInsetsController ctrl = decor.getWindowInsetsController();
+                    if (ctrl != null) {
+                        int flag = android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                        ctrl.setSystemBarsAppearance(originalSystemBarsAppearance & flag, flag);
+                    }
+                } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                    decor.setSystemUiVisibility(originalSystemUiVisibility);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        styledWindow = null;
+        hasOriginalNavBarContrast = false;
+        hasOriginalAppearance = false;
     }
 
     private void scheduleFirstBlurCommit(View view) {
@@ -444,6 +546,7 @@ public final class ColorOs17BlurController {
     public void clearAll() {
         clearPanelContourOverlay();
         clearNavigationStrip();
+        restoreWindowNavBarState();
         restoreRootBackgroundIfOwned();
         coexistingWithExternalBlur = false;
     }

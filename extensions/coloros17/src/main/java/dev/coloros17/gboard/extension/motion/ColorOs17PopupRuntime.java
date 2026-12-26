@@ -79,7 +79,7 @@ public final class ColorOs17PopupRuntime {
 
         ColorOs17Palette palette = ColorOs17Palette.resolve(context, cfg);
         float density = context.getResources().getDisplayMetrics().density;
-        float radiusPx = Math.max(cfg.keyCornerDp + 2f, 13f) * density;
+        float radiusPx = cfg.keyCornerDp * density;
         Typeface tf = cfg.oppoFontEnabled ? CouiTypefaceLoader.getKeyTypeface() : null;
         stylePopupTree(popupView, palette, cfg, tf, density, radiusPx);
     }
@@ -103,7 +103,7 @@ public final class ColorOs17PopupRuntime {
             popupView.setAlpha(1f);
             ColorOs17Palette palette = ColorOs17Palette.resolve(context, cfg);
             float density = context.getResources().getDisplayMetrics().density;
-            float radiusPx = Math.max(cfg.keyCornerDp + 2f, 13f) * density;
+            float radiusPx = cfg.keyCornerDp * density;
             Typeface tf = cfg.oppoFontEnabled ? CouiTypefaceLoader.getKeyTypeface() : null;
 
             stylePopupTree(popupView, palette, cfg, tf, density, radiusPx);

@@ -246,6 +246,9 @@ public final class ColorOs17SettingsActivity extends Activity {
         addDivider(styleCard);
         addSliderRow(styleCard, "Side padding (width)", 0, 24, cfg.sidePaddingDp, "dp",
                 val -> saveInt(ColorOs17Prefs.KEY_SIDE_PADDING_DP, val, false));
+        addDivider(styleCard);
+        addSliderRow(styleCard, "Key spacing", 0, 12, cfg.keyGapDp, "dp",
+                val -> saveInt(ColorOs17Prefs.KEY_KEY_GAP_DP, val, false));
 
         // 3. Frosted Glass & Blur
         addSectionHeader("Frosted glass & blur");
