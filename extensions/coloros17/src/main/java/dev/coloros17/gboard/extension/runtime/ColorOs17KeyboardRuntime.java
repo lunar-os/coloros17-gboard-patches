@@ -1037,6 +1037,72 @@ public final class ColorOs17KeyboardRuntime {
                     break;
             }
         }
+
+        // 5. Runs last: it needs the final insets of the keys next to the space bar
+        alignSpaceBarsWithRow(root, state);
+    }
+
+    /**
+     * Gboard adds extra bottom padding to every bottom-row keytop. For the space bar that padding is
+     * on the outer keytop, not on the inner .space_bar view the glass is drawn on, so the glass would
+     * reach lower than its neighbors. Matches its bottom edge to a normal key in the same row.
+     */
+    private static void alignSpaceBarsWithRow(View root, SessionState state) {
+        if (!(root instanceof ViewGroup rootGroup)) return;
+        for (int i = 0, n = state.targets.size(); i < n; i++) {
+            TaggedTarget space = state.targets.get(i);
+            if (space.kind != KIND_SPACE_KEY) continue;
+            View spaceView = space.view.get();
+            Rect spaceBounds = boundsInRoot(spaceView, rootGroup);
+            if (spaceBounds == null
+                    || !(spaceView.getBackground() instanceof CouiGlassKeyDrawable spaceGlass)) {
+                continue;
+            }
+            for (int j = 0; j < n; j++) {
+                TaggedTarget key = state.targets.get(j);
+                if ((key.kind & (KIND_LETTER_KEY | KIND_MODIFIER_KEY)) == 0
+                        || !hasToken(key.tag, ".for-bottom-key")) {
+                    continue;
+                }
+                View keyView = key.view.get();
+                Rect keyBounds = boundsInRoot(keyView, rootGroup);
+                if (keyBounds == null
+                        || !(keyView.getBackground() instanceof CouiGlassKeyDrawable keyGlass)
+                        || Math.abs(keyBounds.top - spaceBounds.top) > spaceBounds.height() / 4
+                        || Math.abs(keyBounds.bottom - spaceBounds.bottom) > spaceBounds.height() / 4) {
+                    continue;
+                }
+                int keyBottom = keyBounds.bottom - keyGlass.getInsetBottom();
+                int insetBottom = Math.max(0, spaceBounds.bottom - keyBottom);
+                int shift = insetBottom - spaceGlass.getInsetBottom();
+                if (shift != 0) {
+                    spaceGlass.setInsetBottom(insetBottom);
+                    // Keep the language label centered in the resized key.
+                    if (!state.originalPaddings.containsKey(spaceView)) {
+                        state.originalPaddings.put(spaceView, new Rect(
+                                spaceView.getPaddingLeft(), spaceView.getPaddingTop(),
+                                spaceView.getPaddingRight(), spaceView.getPaddingBottom()));
+                    }
+                    spaceView.setPadding(spaceView.getPaddingLeft(), spaceView.getPaddingTop(),
+                            spaceView.getPaddingRight(), Math.max(0, spaceView.getPaddingBottom() + shift));
+                }
+                break;
+            }
+        }
+    }
+
+    /** Layout bounds of a view in the keyboard root, ignoring press animations. */
+    private static Rect boundsInRoot(View view, ViewGroup root) {
+        if (view == null || !view.isAttachedToWindow() || view.getHeight() <= 0) {
+            return null;
+        }
+        Rect bounds = new Rect(0, 0, view.getWidth(), view.getHeight());
+        try {
+            root.offsetDescendantRectToMyCoords(view, bounds);
+        } catch (IllegalArgumentException notInRoot) {
+            return null;
+        }
+        return bounds;
     }
 
     private static void applyRootTopBreathingRoom(View root, float density, SessionState state) {

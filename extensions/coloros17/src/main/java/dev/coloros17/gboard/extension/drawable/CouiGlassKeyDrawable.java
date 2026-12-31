@@ -101,6 +101,16 @@ public final class CouiGlassKeyDrawable extends Drawable {
         return role;
     }
 
+    public int getInsetBottom() {
+        return inset.bottom;
+    }
+
+    public void setInsetBottom(int bottom) {
+        if (inset.bottom == bottom) return;
+        inset.bottom = bottom;
+        invalidateSelf();
+    }
+
     public void updateStyle(
             int fillArgb,
             int activatedFillArgb,
