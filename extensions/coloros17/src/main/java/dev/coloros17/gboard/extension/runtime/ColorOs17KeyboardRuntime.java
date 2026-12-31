@@ -872,6 +872,13 @@ public final class ColorOs17KeyboardRuntime {
 
             switch (t.kind) {
                 case KIND_HIDE_DECOR:
+                    // Gboard also puts a divider tag on the container of the emoji fast access bar
+                    // (.divider.horizontal.for-fast-access-bar). Fading that out would hide the whole
+                    // row, so only drop the divider lines it draws as its background.
+                    if (v instanceof ViewGroup decorGroup && decorGroup.getChildCount() > 0) {
+                        makeInnerSurfaceTransparent(v, state);
+                        break;
+                    }
                     if (v.getAlpha() > 0.005f) {
                         if (!state.originalAlphas.containsKey(v)) {
                             state.originalAlphas.put(v, v.getAlpha());
