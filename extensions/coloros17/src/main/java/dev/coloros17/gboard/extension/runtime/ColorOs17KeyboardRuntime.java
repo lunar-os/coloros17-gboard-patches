@@ -6,6 +6,7 @@ import android.graphics.Color;
 import android.graphics.PorterDuff;
 import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.DrawableWrapper;
@@ -1841,6 +1842,10 @@ public final class ColorOs17KeyboardRuntime {
             if (isBackgroundOrBorderImageView(img, view == keyBgView, tag, isSpaceBar)) {
                 return;
             }
+            if (isPhotoContent(img, tag, keyBgView)) {
+                clearIconTint(img, state);
+                return;
+            }
             // Swap native ColorOS 17 outline icons (Toolbox, Mic, Shift/Caps, Backspace, Emoji, Writing Tools)
             if ((cfg.oppoIconsEnabled || cfg.writingToolsGradientEnabled)
                     && tryApplyOppoIcon(img, tag, primaryColor, cfg.oppoIconsEnabled,
@@ -1863,6 +1868,28 @@ public final class ColorOs17KeyboardRuntime {
                         lettersUppercase, cfg, keyTypeface, primaryColor, secondaryColor, density, state);
             }
         }
+    }
+
+    /**
+     * True when the view shows a picture (e.g. a copied photo) rather than an icon. Tinting replaces
+     * every opaque pixel with one color, so a tinted picture becomes a blank tile.
+     */
+    private static boolean isPhotoContent(ImageView img, String tag, View card) {
+        // Gboard tags every icon in a clipboard card; only the copied picture or GIF has no tag.
+        if (tag.isEmpty() && card != null && card.getTag() instanceof String cardTag
+                && hasToken(cardTag, ".keyboard-clipboard-item")) {
+            return true;
+        }
+        // Elsewhere (e.g. picture suggestion chips): icons always have transparent pixels.
+        return img.getDrawable() instanceof BitmapDrawable bd
+                && bd.getBitmap() != null && !bd.getBitmap().hasAlpha();
+    }
+
+    /** Undoes an icon tint left on a reused view that now shows a picture. */
+    private static void clearIconTint(ImageView img, SessionState state) {
+        if (!state.originalImageTints.containsKey(img)) return;
+        img.clearColorFilter();
+        img.setImageTintList(state.originalImageTints.remove(img));
     }
 
     private static void applyKeyTypeface(TextView tv, Typeface tf, SessionState state) {
@@ -2224,6 +2251,10 @@ public final class ColorOs17KeyboardRuntime {
                 tv.setTextColor(primaryColor);
             }
         } else if (view instanceof ImageView img) {
+            if (isPhotoContent(img, tag, null)) {
+                clearIconTint(img, state);
+                return;
+            }
             if ((oppoIconsEnabled || writingToolsGradient)
                     && tryApplyOppoIcon(img, tag, primaryColor, oppoIconsEnabled,
                     writingToolsGradient, lettersUppercase, density, state)) {
